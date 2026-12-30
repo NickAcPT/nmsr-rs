@@ -60,11 +60,12 @@ impl TryFrom<CacheBias> for String {
 }
 
 pub struct ModelCache {
-    mojang_textures: Arc<
+    pub(crate) mojang_textures: Arc<
         CacheSystem<str, MojangTexture, ModelCacheConfiguration, (), MojangTextureCacheHandler>,
     >,
-    resolved_names: CacheSystem<str, Uuid, ModelCacheConfiguration, (), MojangNamesCacheHandler>,
-    resolved_textures: CacheSystem<
+    pub(crate) resolved_names:
+        CacheSystem<str, Uuid, ModelCacheConfiguration, (), MojangNamesCacheHandler>,
+    pub(crate) resolved_textures: CacheSystem<
         RenderRequestEntry,
         ResolvedRenderEntryTextures,
         ModelCacheConfiguration,
@@ -107,54 +108,51 @@ impl ModelCache {
         })
     }
 
-    pub async fn get_cached_texture(&self, texture_id: &str) -> Result<Option<MojangTexture>> {
-        self.mojang_textures.get_cached_entry(texture_id).await
-    }
-
-    pub async fn cache_texture(&self, texture: &MojangTexture) -> Result<()> {
-        if let Some(hash) = texture.hash() {
-            self.mojang_textures
-                .set_cache_entry(hash, texture)
-                .await
-                .map(|_| ())
-        } else {
-            Ok(())
-        }
-    }
-
-    pub async fn get_cached_resolved_texture(
-        &self,
-        entry: &RenderRequestEntry,
-    ) -> Result<Option<ResolvedRenderEntryTextures>> {
-        self.resolved_textures.get_cached_entry(entry).await
-    }
-
-    pub async fn cache_resolved_texture(
-        &self,
-        entry: &RenderRequestEntry,
-        textures: &ResolvedRenderEntryTextures,
-    ) -> Result<()> {
-        self.resolved_textures
-            .set_cache_entry(entry, textures)
-            .await
-            .map(|_| ())
-    }
-
-    pub async fn cache_resolved_name(&self, name: &str, uuid: Uuid) -> Result<()> {
-        self.resolved_names
-            .set_cache_entry(name, &uuid)
-            .await
-            .map(|_| ())
-    }
-
-    pub async fn get_cached_resolved_name(&self, name: &str) -> Result<Option<Uuid>> {
-        self.resolved_names.get_cached_entry(name).await
-    }
-
     pub(crate) async fn do_cache_clean_up(&self) -> Result<()> {
+        self.resolved_names.perform_cache_cleanup().await?;
         self.resolved_textures.perform_cache_cleanup().await?;
         self.mojang_textures.perform_cache_cleanup().await?;
 
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::resolver::ResolvedRenderEntryTextureType::Skin;
+
+    #[tokio::test]
+    async fn cleanup_keeps_the_skin_of_a_fresh_player() -> Result<()> {
+        let id = Uuid::new_v4();
+        let dir = std::env::temp_dir().join(id.to_string());
+        let cache = ModelCache::new(
+            dir.clone(),
+            ModelCacheConfiguration {
+                texture_cache_duration: Duration::ZERO,
+                username_cache_duration: Duration::ZERO,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let player = RenderRequestEntry::MojangPlayerUuid(id);
+        let png = crate::utils::png::create_png_from_bytes((64, 64), &[255; 64 * 64 * 4])?;
+        let texture = MojangTexture::new_unnamed_hashed(png.clone());
+        let textures = ResolvedRenderEntryTextures::new([(Skin, texture)].into(), None);
+        cache
+            .resolved_textures
+            .set_cache_entry(&player, &textures)
+            .await?;
+        cache.resolved_names.set_cache_entry("test", &id).await?;
+        cache.do_cache_clean_up().await?;
+        let (result, _) = cache
+            .resolved_textures
+            .get_or_fetch(&player, async { panic!() })
+            .await?;
+        let names = std::fs::read_dir(dir.join("names")).unwrap().count();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(result.textures[&Skin].data(), png);
+        assert_eq!(names, 0);
         Ok(())
     }
 }

@@ -429,10 +429,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link",
 ]
 
@@ -2158,7 +2156,6 @@ dependencies = [
  "axum",
  "axum-extra",
  "base64 0.23.1",
- "chrono",
  "deadpool",
  "derive_more",
  "ears-rs",
@@ -2182,7 +2179,6 @@ dependencies = [
  "serde_json",
  "serde_with",
  "strum",
- "symlink",
  "sync_wrapper",
  "thiserror 2.0.21",
  "tokio",
@@ -3595,12 +3591,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "symlink"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7973cce6668464ea31f176d85b13c7ab3bba2cb3b77a2ed26abd7801688010a"
 
 [[package]]
 name = "syn"

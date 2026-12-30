@@ -138,6 +138,12 @@ impl NmsrHttpClient {
             unreachable!("Invalid NmsrHttpClient variant")
         };
 
+        if response.status().is_server_error() || response.status() == StatusCode::TOO_MANY_REQUESTS
+        {
+            return Err(MojangRequestError::MojangFetchRequestError(
+                response.status().to_string(),
+            ));
+        }
         if response.status() != StatusCode::OK {
             if let Some(err) = on_error() {
                 return Err(err);

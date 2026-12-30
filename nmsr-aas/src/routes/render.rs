@@ -12,7 +12,7 @@ use axum::{
 };
 use http::HeaderName;
 use hyper::{
-    header::{CACHE_CONTROL, CONTENT_TYPE},
+    header::{CACHE_CONTROL, CONTENT_TYPE, ETAG},
     Method,
 };
 use tracing::instrument;
@@ -41,36 +41,37 @@ pub async fn render(
     mut request: RenderRequest,
 ) -> Result<Response> {
     let resolved = state.resolver.resolve(&request).await?;
-    let is_fallback_textures = resolved.is_fallback_textures;
+    let fallback = resolved.is_fallback_textures;
+    let is_stale = resolved.is_stale;
+    let mut res = if request.mode.is_blockbench_export() {
+        internal_bbmodel_export(state, method, request, resolved).await?
+    } else if method == Method::HEAD {
+        ([(CONTENT_TYPE, HeaderValue::from_static(IMAGE_PNG_MIME))]).into_response()
+    } else {
+        let result = match request.mode {
+            RenderRequestMode::Skin | RenderRequestMode::Cape => {
+                internal_render_skin_or_cape(&request, resolved).await
+            }
+            _ => internal_render_model(&mut request, &state, &resolved).await,
+        }?;
 
-    if request.mode.is_blockbench_export() {
-        // Blockbench export handles HEAD requests for itself, hence why it's before the HEAD method check
-        return internal_bbmodel_export(state, method, request).await;
-    }
-
-    if method == Method::HEAD {
-        return Ok(([(CONTENT_TYPE, HeaderValue::from_static(IMAGE_PNG_MIME))]).into_response());
-    }
-
-    let result = match request.mode {
-        RenderRequestMode::Skin | RenderRequestMode::Cape => {
-            internal_render_skin_or_cape(&request, resolved).await
+        let hash = xxh3_64(&result);
+        let mut image = create_image_response(result, &state, &request);
+        if let Ok(value) = HeaderValue::from_str(&format!("\"{hash:x}\"")) {
+            image.headers_mut().insert(ETAG, value);
         }
-        _ => internal_render_model(&mut request, &state, &resolved).await,
-    }?;
-
-    let mut res = create_image_response(result, &state, &request);
-    let hash = xxh3_64(format!("{request:?}").as_bytes());
-
-    if let Ok(etag_value) = HeaderValue::from_str(&format!("{hash:x}")) {
-        res.headers_mut().insert("Etag", etag_value);
-    }
-
-    if is_fallback_textures {
+        image
+    };
+    if fallback || is_stale {
+        let header = if fallback {
+            NMSR_FALLBACK_HEADER
+        } else {
+            HeaderName::from_static("x-nmsr-stale")
+        };
+        res.headers_mut().insert(header, NMSR_FALLBACK_TRUE_VALUE);
         res.headers_mut()
-            .insert(NMSR_FALLBACK_HEADER, NMSR_FALLBACK_TRUE_VALUE);
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
-
     Ok(res)
 }
 

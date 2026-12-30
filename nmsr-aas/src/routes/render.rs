@@ -54,10 +54,21 @@ pub async fn render(
 
     let result = match request.mode {
         RenderRequestMode::Skin | RenderRequestMode::Cape => {
-            internal_render_skin_or_cape(&request, resolved).await
+            internal_render_skin_or_cape(&request, resolved)
+                .await?
+                .into()
         }
-        _ => internal_render_model(&mut request, &state, &resolved).await,
-    }?;
+        _ if method == Method::GET
+            && !request.mode.is_custom()
+            && !is_fallback_textures
+            && !cfg!(feature = "renderdoc") =>
+        {
+            state.images.render(&request, &state, &resolved).await?
+        }
+        _ => internal_render_model(&mut request, &state, &resolved)
+            .await?
+            .into(),
+    };
 
     let mut res = create_image_response(result, &state, &request);
     let hash = xxh3_64(format!("{request:?}").as_bytes());

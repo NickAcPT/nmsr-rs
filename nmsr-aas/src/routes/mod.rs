@@ -1,6 +1,7 @@
 pub mod bbmodel_export;
 pub mod extractors;
 pub mod query;
+mod images;
 mod render;
 mod render_model;
 mod render_skin;
@@ -50,6 +51,7 @@ pub struct NMSRState<'a> {
     pub resolver: Arc<RenderRequestResolver>,
     pub armor_manager: Option<Arc<VanillaMinecraftArmorManager>>,
     pub graphics_context: Arc<GraphicsContext<'a>>,
+    images: Arc<images::Images>,
     pools: Arc<GraphicsContextPools<'a>>,
     cache_config: ModelCacheConfiguration,
     features_config: FeaturesConfiguration,
@@ -137,6 +139,7 @@ impl<'a> NMSRState<'a> {
         Ok(Self {
             resolver: Arc::new(resolver),
             graphics_context,
+            images: Arc::default(),
             pools: Arc::new(pools),
             cache_config: config.caching.clone(),
             armor_manager,

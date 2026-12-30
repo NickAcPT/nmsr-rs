@@ -105,6 +105,7 @@ impl Images {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             map.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| {
+                map.retain(|_, lock| lock.strong_count() > 0);
                 let mutex = Arc::new(Mutex::new(()));
                 map.insert(key, Arc::downgrade(&mutex));
                 mutex

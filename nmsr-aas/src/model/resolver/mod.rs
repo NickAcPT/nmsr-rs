@@ -230,7 +230,7 @@ impl RenderRequestResolver {
             let texture_url = texture.url();
 
             let texture = self
-                .fetch_texture_from_mojang(texture_id, Some(texture_url), req_type)
+                .fetch_texture_from_mojang(&texture_id, Some(texture_url), req_type)
                 .await?;
 
             Ok(Some(texture))

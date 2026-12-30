@@ -102,8 +102,7 @@ derive_more = { workspace = true, features = [
 tower = { workspace = true, features = [
     "buffer",
     "limit",
-    "timeout",
-    "retry",
+    "util",
     "balance",
 ] }
 tower-http = { workspace = true, features = [

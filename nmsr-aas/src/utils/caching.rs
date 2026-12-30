@@ -165,6 +165,7 @@ where
         if let Some(mutex) = map.get(path).and_then(Weak::upgrade) {
             return mutex;
         }
+        map.retain(|_, lock| lock.strong_count() > 0);
         let mutex = Arc::new(Mutex::new(()));
         map.insert(path.to_path_buf(), Arc::downgrade(&mutex));
         mutex

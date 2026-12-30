@@ -1,23 +1,13 @@
-use std::{
-    collections::HashMap,
-    fs::Metadata,
-    net::IpAddr,
-    path::PathBuf,
-    time::{Duration, SystemTime},
-};
+use std::{collections::HashMap, net::IpAddr, path::PathBuf, time::Duration};
 
-use chrono::{DateTime, Local};
 use derive_more::Debug;
 use serde::{Deserialize, Serialize};
 use serde_with::{serde_as, DisplayFromStr, TryFromInto};
 use tracing::trace;
 use twelf::config;
 
-use crate::{
-    error::ExplainableExt,
-    model::request::{
-        cache::CacheBias, entry::RenderRequestEntry, RenderRequestFeatures, RenderRequestMode,
-    },
+use crate::model::request::{
+    cache::CacheBias, entry::RenderRequestEntry, RenderRequestFeatures, RenderRequestMode,
 };
 
 #[config]
@@ -244,37 +234,6 @@ impl ModelCacheConfiguration {
                 CacheBias::CacheIndefinitely => &Duration::MAX,
             }
         })
-    }
-
-    pub fn is_expired(
-        &self,
-        entry: &RenderRequestEntry,
-        marker_metadata: &Metadata,
-    ) -> crate::error::Result<bool> {
-        self.is_expired_with_default(entry, marker_metadata, &self.resolve_cache_duration)
-    }
-
-    pub fn is_expired_with_default(
-        &self,
-        entry: &RenderRequestEntry,
-        marker_metadata: &Metadata,
-        default_duration: &Duration,
-    ) -> crate::error::Result<bool> {
-        let duration = self.get_cache_duration_with_default(entry, default_duration);
-
-        // Short-circuit never expiring entry.
-        if duration == &Duration::MAX {
-            return Ok(false);
-        }
-
-        let expiry = marker_metadata.modified().explain(format!(
-            "Unable to get marker modified date for entry {:?}",
-            &entry
-        ))? + *duration;
-
-        trace!("Entry expires on {}", Into::<DateTime<Local>>::into(expiry));
-
-        Ok(expiry < SystemTime::now())
     }
 
     const VALID_PNG_HEADER: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];

@@ -145,8 +145,6 @@ pub enum MojangRequestError {
     BoxedRequestError(BoxError),
     #[error("Request error: {0}")]
     RequestError(#[from] hyper_util::client::legacy::Error),
-    #[error("Missing skin from game profile: {0}")]
-    MissingSkinPropertyError(Uuid),
     #[error("Received invalid texture url: {0}")]
     InvalidTextureUrlError(String),
     #[error("Received result while fetching from mojang: {0}")]

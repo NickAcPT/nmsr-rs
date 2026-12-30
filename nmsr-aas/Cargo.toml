@@ -116,14 +116,11 @@ tower-http = { workspace = true, features = [
 ] }
 http = { workspace = true }
 
-# symlink - Symbolic link library (because Rust's standard library doesn't handle that properly for us)
-symlink = { workspace = true }
 humantime-serde = { workspace = true }
 serde_with = { workspace = true }
 deadpool = { workspace = true }
 image = { workspace = true, default-features = false }
 
-chrono = { workspace = true }
 tokio-stream = { workspace = true, features = ["fs"] }
 sync_wrapper = { workspace = true }
 

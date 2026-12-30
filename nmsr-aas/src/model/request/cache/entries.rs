@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::BTreeMap, fs::Metadata, path::Path, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use tokio::fs;
@@ -14,8 +14,6 @@ use crate::{
     },
 };
 
-#[cfg(feature = "ears")]
-use crate::model::resolver::ResolvedRenderEntryEarsTextureType;
 pub struct ResolvedModelTexturesCacheHandler {
     pub mojang_texture_cache: Arc<
         CacheSystem<str, MojangTexture, ModelCacheConfiguration, (), MojangTextureCacheHandler>,
@@ -59,14 +57,15 @@ impl CacheHandler<RenderRequestEntry, ResolvedRenderEntryTextures, ModelCacheCon
             .ok())
     }
 
-    fn is_expired(
+    fn lifetime(
         &self,
         entry: &RenderRequestEntry,
         config: &ModelCacheConfiguration,
-        _marker: &[u8; 1],
-        marker_metadata: Metadata,
-    ) -> Result<bool> {
-        config.is_expired(entry, &marker_metadata)
+    ) -> (Duration, Duration) {
+        (
+            *config.get_cache_duration(entry),
+            config.texture_cache_duration,
+        )
     }
 
     async fn write_cache(
@@ -93,17 +92,11 @@ impl CacheHandler<RenderRequestEntry, ResolvedRenderEntryTextures, ModelCacheCon
                     .await?;
 
                 if let Some(cache_path) = cache_path {
-                    let cache_path = cache_path.canonicalize().explain(format!(
-                        "Unable to canonicalize cache path for texture {texture_hash:?} for {entry:?}"
-                    ))?;
-
-                    if let Err(e) =
-                        symlink::symlink_file(&cache_path, &texture_path).explain(format!(
-                            "Unable to create symlink for texture {texture_hash:?} for {entry:?}"
-                        ))
-                    {
+                    if let Err(e) = fs::hard_link(&cache_path, &texture_path).await {
                         trace!("Falling back to copying texture file due to error: {e}");
-                        fs::copy(&cache_path, &texture_path).await.explain(format!(
+                        fs::write(&texture_path, texture.data())
+                            .await
+                            .explain(format!(
                             "Unable to copy texture file for texture {texture_hash:?} for {entry:?}"
                         ))?;
                     };
@@ -123,30 +116,9 @@ impl CacheHandler<RenderRequestEntry, ResolvedRenderEntryTextures, ModelCacheCon
     ) -> Result<Option<ResolvedRenderEntryTextures>> {
         let mut textures = BTreeMap::new();
 
-        #[cfg(not(feature = "ears"))]
         let textures_to_read = [
             ResolvedRenderEntryTextureType::Skin,
             ResolvedRenderEntryTextureType::Cape,
-        ];
-
-        #[cfg(feature = "ears")]
-        let textures_to_read = [
-            ResolvedRenderEntryTextureType::Skin,
-            ResolvedRenderEntryTextureType::Cape,
-            ResolvedRenderEntryTextureType::Ears(ResolvedRenderEntryEarsTextureType::Wings),
-            ResolvedRenderEntryTextureType::Ears(ResolvedRenderEntryEarsTextureType::Cape),
-            ResolvedRenderEntryTextureType::Ears(ResolvedRenderEntryEarsTextureType::DisplacedSkin),
-            ResolvedRenderEntryTextureType::Ears(
-                ResolvedRenderEntryEarsTextureType::EmissiveDisplacedSkin,
-            ),
-            ResolvedRenderEntryTextureType::Ears(
-                ResolvedRenderEntryEarsTextureType::EmissiveProcessedSkin,
-            ),
-            ResolvedRenderEntryTextureType::Ears(
-                ResolvedRenderEntryEarsTextureType::EmissiveProcessedWings,
-            ),
-            ResolvedRenderEntryTextureType::Ears(ResolvedRenderEntryEarsTextureType::EmissiveSkin),
-            ResolvedRenderEntryTextureType::Ears(ResolvedRenderEntryEarsTextureType::EmissiveWings),
         ];
 
         for texture in textures_to_read {

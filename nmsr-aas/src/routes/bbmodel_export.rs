@@ -56,15 +56,13 @@ impl ModelProjectImageIO for NMSRaaSImageIO {
     }
 }
 
-#[axum::debug_handler]
 #[instrument(skip(state, method))]
 pub(crate) async fn internal_bbmodel_export(
     state: State<NMSRState<'static>>,
     method: Method,
     mut request: RenderRequest,
+    resolved: crate::model::resolver::ResolvedRenderRequest,
 ) -> Result<Response> {
-    let resolved = state.resolver.resolve(&request).await?;
-
     if method == Method::HEAD {
         return Ok(([(
             CONTENT_TYPE,

@@ -246,71 +246,74 @@ impl RenderRequestResolver {
         texture_url: Option<&str>,
         req_type: MojangTextureRequestType,
     ) -> Result<MojangTexture> {
-        if let Some(result) = self.model_cache.get_cached_texture(texture_id).await? {
-            return Ok(result);
-        }
-
-        let bytes = self
-            .mojang_requests_client
-            .fetch_texture_from_mojang(texture_id, texture_url, req_type)
-            .await?;
-
-        let texture = MojangTexture::new_named(texture_id.to_owned(), bytes);
-
-        self.model_cache.cache_texture(&texture).await?;
-
-        Ok(texture)
+        let fetch = async {
+            let bytes = self
+                .mojang_requests_client
+                .fetch_texture_from_mojang(texture_id, texture_url, req_type)
+                .await?;
+            Ok(MojangTexture::new_named(texture_id.to_owned(), bytes))
+        };
+        Ok(self
+            .model_cache
+            .mojang_textures
+            .get_or_fetch(texture_id, fetch)
+            .await?
+            .0)
     }
 
     #[instrument(skip(self))]
     async fn resolve_entry_textures(
         &self,
         entry: &RenderRequestEntry,
-    ) -> Result<ResolvedRenderEntryTextures> {
+    ) -> Result<(ResolvedRenderEntryTextures, bool)> {
+        let player;
+        let mut stale_name = false;
+        let entry = if let RenderRequestEntry::MojangPlayerName(name) = entry {
+            let (id, stale) = self
+                .model_cache
+                .resolved_names
+                .get_or_fetch(name, async {
+                    Ok(self
+                        .mojang_requests_client
+                        .resolve_name_to_uuid(name)
+                        .await?)
+                })
+                .await?;
+            stale_name = stale;
+            player = RenderRequestEntry::MojangPlayerUuid(id);
+            &player
+        } else {
+            entry
+        };
         #[cfg_attr(not(feature = "ears"), allow(unused_mut))]
-        if let Some(mut result) = self.model_cache.get_cached_resolved_texture(entry).await? {
-            #[cfg(feature = "ears")]
-            if let Some(skin) = result
+        let (mut result, stale) = self
+            .model_cache
+            .resolved_textures
+            .get_or_fetch(entry, Box::pin(self.fetch_entry_textures(entry)))
+            .await?;
+        #[cfg(feature = "ears")]
+        if let Some(skin) = result
+            .textures
+            .remove(&ResolvedRenderEntryTextureType::Skin)
+        {
+            Self::resolve_ears_textures(&skin, &mut result.textures);
+            result
                 .textures
-                .remove(&ResolvedRenderEntryTextureType::Skin)
-            {
-                Self::resolve_ears_textures(&skin, &mut result.textures);
-                result
-                    .textures
-                    .insert(ResolvedRenderEntryTextureType::Skin, skin);
-
-                return Ok(result);
-            }
-
-            return Ok(result);
+                .insert(ResolvedRenderEntryTextureType::Skin, skin);
         }
+        Ok((result, stale || stale_name))
+    }
 
+    async fn fetch_entry_textures(
+        &self,
+        entry: &RenderRequestEntry,
+    ) -> Result<ResolvedRenderEntryTextures> {
         let model: Option<RenderRequestEntryModel>;
         let skin_texture: Option<MojangTexture>;
         let cape_texture: Option<MojangTexture>;
 
         match &entry {
-            RenderRequestEntry::MojangPlayerName(name) => {
-                let cached_id = self.model_cache.get_cached_resolved_name(name).await?;
-
-                let id = if let Some(id) = cached_id {
-                    id
-                } else {
-                    let id = self
-                        .mojang_requests_client
-                        .resolve_name_to_uuid(name)
-                        .await?;
-
-                    self.model_cache.cache_resolved_name(name, id).await?;
-
-                    id
-                };
-
-                return Box::pin(
-                    self.resolve_entry_textures(&RenderRequestEntry::MojangPlayerUuid(id)),
-                )
-                .await;
-            }
+            RenderRequestEntry::MojangPlayerName(_) => unreachable!(),
             RenderRequestEntry::MojangPlayerUuid(id)
             | RenderRequestEntry::MojangOfflinePlayerUuid(id) => {
                 if matches!(&entry, RenderRequestEntry::MojangOfflinePlayerUuid(_))
@@ -333,22 +336,31 @@ impl RenderRequestResolver {
 
                 let textures = result.textures()?;
 
-                let skin = textures
-                    .skin()
-                    .ok_or_else(|| MojangRequestError::MissingSkinPropertyError(*id))?;
-                let cape = textures.cape();
-
-                model = if skin.is_slim() {
-                    Some(RenderRequestEntryModel::Alex)
+                let slim;
+                if let Some(skin) = textures.skin() {
+                    slim = skin.is_slim();
+                    skin_texture = self
+                        .fetch_game_profile_texture(Some(skin), MojangTextureRequestType::Skin)
+                        .await?;
                 } else {
-                    Some(RenderRequestEntryModel::Steve)
-                };
-
-                skin_texture = self
-                    .fetch_game_profile_texture(textures.skin(), MojangTextureRequestType::Skin)
-                    .await?;
+                    slim = DefaultSkinResolver::is_default_skin_for_uuid_slim(*id);
+                    let hash = DefaultSkinResolver::resolve_default_skin_for_uuid(*id, Some(slim));
+                    skin_texture = Some(
+                        self.fetch_texture_from_mojang(
+                            hash,
+                            None,
+                            MojangTextureRequestType::DefaultSkin,
+                        )
+                        .await?,
+                    );
+                }
+                model = Some(if slim {
+                    RenderRequestEntryModel::Alex
+                } else {
+                    RenderRequestEntryModel::Steve
+                });
                 cape_texture = self
-                    .fetch_game_profile_texture(cape, MojangTextureRequestType::Cape)
+                    .fetch_game_profile_texture(textures.cape(), MojangTextureRequestType::Cape)
                     .await?;
             }
             RenderRequestEntry::GeyserPlayerUuid(id) => {
@@ -404,21 +416,9 @@ impl RenderRequestResolver {
         }
 
         if let Some(skin_texture) = skin_texture {
-            #[cfg(feature = "ears")]
-            Self::resolve_ears_textures(&skin_texture, &mut textures);
-
-            textures
-                .entry(ResolvedRenderEntryTextureType::Skin)
-                .or_insert(skin_texture);
+            textures.insert(ResolvedRenderEntryTextureType::Skin, skin_texture);
         }
-
-        let result = ResolvedRenderEntryTextures::new(textures, model);
-
-        self.model_cache
-            .cache_resolved_texture(entry, &result)
-            .await?;
-
-        Ok(result)
+        Ok(ResolvedRenderEntryTextures::new(textures, model))
     }
 
     #[cfg(feature = "ears")]
@@ -633,7 +633,7 @@ impl RenderRequestResolver {
 
     async fn resolve_raw(&self, request: &RenderRequest) -> Result<ResolvedRenderRequest> {
         // First, we need to resolve the skin and cape textures.
-        let resolved_textures = self
+        let (resolved_textures, is_stale) = self
             .resolve_entry_textures(&request.entry)
             .await
             .map_err(|e| {
@@ -667,6 +667,7 @@ impl RenderRequestResolver {
             model: final_model,
             textures,
             is_fallback_textures: false,
+            is_stale,
         })
     }
 
@@ -682,4 +683,176 @@ pub struct ResolvedRenderRequest {
     #[debug(skip)]
     pub textures: BTreeMap<ResolvedRenderEntryTextureType, Vec<u8>>,
     pub is_fallback_textures: bool,
+    pub is_stale: bool,
+}
+
+#[cfg(test)]
+mod recovery {
+    use super::*;
+    use crate::{
+        config::{ModelCacheConfiguration, MojankConfiguration},
+        model::request::RenderRequestMode,
+    };
+    use axum::{http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde_json::json;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    #[tokio::test]
+    async fn stale_skin_survives_an_outage_but_not_a_missing_profile() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let profile = {
+            let url = format!("{base}/texture/custom");
+            move || {
+                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                let url = url.clone();
+                async move {
+                    let textures = match attempt {
+                        0 | 3 => json!({"SKIN": {"url": url}}),
+                        2 => return (StatusCode::OK, "<html>gateway error</html>").into_response(),
+                        4 => return StatusCode::NO_CONTENT.into_response(),
+                        6 => json!({}),
+                        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    };
+                    let value = STANDARD.encode(json!({"textures": textures}).to_string());
+                    Json(json!({"properties": [{"name": "textures", "value": value}]}))
+                        .into_response()
+                }
+            }
+        };
+        let app = Router::new()
+            .route("/session/minecraft/profile/{id}", get(profile))
+            .route(
+                "/texture/{hash}",
+                get(
+                    |axum::extract::Path(hash): axum::extract::Path<String>| async move {
+                        let shade = if hash == "custom" { 255 } else { 128 };
+                        crate::utils::png::create_png_from_bytes((64, 64), &[shade; 64 * 64 * 4])
+                            .unwrap()
+                    },
+                ),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let config = MojankConfiguration {
+            session_server: base.clone(),
+            textures_server: base,
+            default_skins_use_official_textures_server: false,
+            ..Default::default()
+        };
+        let id = Uuid::new_v4();
+        let dir = std::env::temp_dir().join(id.to_string());
+        let cache = ModelCache::new(
+            dir.clone(),
+            ModelCacheConfiguration {
+                resolve_cache_duration: Duration::ZERO,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let resolver =
+            RenderRequestResolver::new(cache, Arc::new(MojangClient::new(Arc::new(config))?));
+        let request = RenderRequest::new_from_excluded_features(
+            RenderRequestMode::Skin,
+            RenderRequestEntry::MojangPlayerUuid(id),
+            None,
+            enumset::EnumSet::empty(),
+            None,
+        );
+        let first = resolver.resolve(&request).await?;
+        resolver.do_cache_clean_up().await?;
+        let stale = resolver.resolve(&request).await?;
+        assert!(stale.is_stale);
+        let corrupt = resolver.resolve(&request).await?;
+        assert!(corrupt.is_stale);
+        let recovered = resolver.resolve(&request).await?;
+        let missing = resolver.resolve(&request).await?;
+        let outage = resolver.resolve(&request).await?;
+        let skinless = resolver.resolve(&request).await?;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!first.is_fallback_textures);
+        assert_eq!(stale.textures, first.textures);
+        assert_eq!(corrupt.textures, first.textures);
+        assert_eq!(recovered.textures, first.textures);
+        assert!(missing.is_fallback_textures && outage.is_fallback_textures);
+        assert_ne!(outage.textures, first.textures);
+        assert!(!skinless.is_fallback_textures);
+        assert_eq!(skinless.textures, missing.textures);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn slow_fetch_does_not_block_unrelated_cached_player() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let cached_id = Uuid::new_v4();
+        let slow_id = Uuid::new_v4();
+        let slow_str = slow_id.to_string();
+        let profile_base = base.clone();
+        let app = Router::new()
+            .route(
+                "/session/minecraft/profile/{id}",
+                get(move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let profile_base = profile_base.clone();
+                    let slow_str = slow_str.clone();
+                    async move {
+                        if id == slow_str {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                        let url = format!("{profile_base}/texture/{id}");
+                        let value =
+                            STANDARD.encode(json!({"textures": {"SKIN": {"url": url}}}).to_string());
+                        Json(json!({"properties": [{"name": "textures", "value": value}]}))
+                    }
+                }),
+            )
+            .route(
+                "/texture/{hash}",
+                get(|| async {
+                    crate::utils::png::create_png_from_bytes((64, 64), &[200; 64 * 64 * 4]).unwrap()
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let config = MojankConfiguration {
+            session_server: base.clone(),
+            textures_server: base,
+            ..Default::default()
+        };
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let cache = ModelCache::new(dir.clone(), ModelCacheConfiguration::default()).await?;
+        let resolver = Arc::new(RenderRequestResolver::new(
+            cache,
+            Arc::new(MojangClient::new(Arc::new(config))?),
+        ));
+        let cached_req = RenderRequest::new_from_excluded_features(
+            RenderRequestMode::Skin,
+            RenderRequestEntry::MojangPlayerUuid(cached_id),
+            None,
+            enumset::EnumSet::empty(),
+            None,
+        );
+        let slow_req = RenderRequest::new_from_excluded_features(
+            RenderRequestMode::Skin,
+            RenderRequestEntry::MojangPlayerUuid(slow_id),
+            None,
+            enumset::EnumSet::empty(),
+            None,
+        );
+        let _ = resolver.resolve(&cached_req).await?;
+        let r2 = resolver.clone();
+        let slow = tokio::spawn(async move { r2.resolve(&slow_req).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let start = std::time::Instant::now();
+        let hit = resolver.resolve(&cached_req).await?;
+        let elapsed = start.elapsed();
+        slow.await.unwrap()?;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!hit.is_stale);
+        assert!(elapsed < Duration::from_millis(250));
+        Ok(())
+    }
 }
